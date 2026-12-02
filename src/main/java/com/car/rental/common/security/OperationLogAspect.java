@@ -3,9 +3,9 @@ package com.car.rental.common.security;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.car.rental.common.annotation.LogChanges;
+import com.car.rental.common.util.IpUtils;
 import com.car.rental.entity.OperationLog;
 import com.car.rental.module.system.service.OperationLogService;
-import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.aspectj.lang.ProceedingJoinPoint;
@@ -20,8 +20,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -105,8 +103,8 @@ public class OperationLogAspect {
         // 操作人：优先从 SecurityContextHolder 获取；登录/注册等未认证场景从方法参数中提取
         String operator = getCurrentUsername(joinPoint);
 
-        // IP：从 HttpServletRequest 获取
-        String ip = getRequestIp();
+        // IP：优先取代理转发头中的真实客户端 IP
+        String ip = IpUtils.getClientIp();
 
         long start = System.currentTimeMillis();
         Integer status = 1;
@@ -551,33 +549,6 @@ public class OperationLogAspect {
             } catch (NoSuchFieldException | IllegalAccessException ignored) {
                 // 当前参数没有 username 字段，继续尝试下一个
             }
-        }
-        return null;
-    }
-
-    private String getRequestIp() {
-        try {
-            ServletRequestAttributes attrs = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
-            if (attrs == null) {
-                return null;
-            }
-            HttpServletRequest request = attrs.getRequest();
-            String ip = request.getHeader("X-Forwarded-For");
-            if (ip == null || ip.isEmpty() || "unknown".equalsIgnoreCase(ip)) {
-                ip = request.getHeader("Proxy-Client-IP");
-            }
-            if (ip == null || ip.isEmpty() || "unknown".equalsIgnoreCase(ip)) {
-                ip = request.getHeader("WL-Proxy-Client-IP");
-            }
-            if (ip == null || ip.isEmpty() || "unknown".equalsIgnoreCase(ip)) {
-                ip = request.getRemoteAddr();
-            }
-            // 多级代理时取第一个
-            if (ip != null && ip.contains(",")) {
-                ip = ip.split(",")[0].trim();
-            }
-            return ip;
-        } catch (Exception ignored) {
         }
         return null;
     }

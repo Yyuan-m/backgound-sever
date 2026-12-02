@@ -14,10 +14,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -102,40 +103,63 @@ public class OperationLogServiceImpl implements OperationLogService {
     }
 
     /**
-     * 批量填充 operatorName：
-     * - operator 为纯数字（历史 AOP 数据存的是 userId）：按 id 批量查询 sys_user 表获取 username
-     * - operator 为非数字（init.sql 历史数据存的是 username，或 AOP 改造后存的真实 username）：直接当作 username
+     * 批量填充 operatorName（操作人显示名）：
+     * - operator 为纯数字（历史 AOP 数据存的是 userId）：按 id 查 sys_user
+     * - operator 为非数字（存的是 username）：按 username 查 sys_user
+     * 显示名优先取昵称 nickname（中文），无昵称时回退 username；
+     * 查不到用户时沿用原值（数字显示"用户{id}"）；operator 为空显示"系统"，anonymous 显示"匿名"。
      */
     private void fillOperatorName(List<OperationLog> logs) {
         if (logs == null || logs.isEmpty()) {
             return;
         }
-        // 筛选出 operator 为纯数字的（即历史 AOP 写入的 userId）
-        Set<Long> userIds = logs.stream()
-                .map(OperationLog::getOperator)
-                .filter(op -> op != null && op.matches("\\d+"))
-                .map(Long::valueOf)
-                .collect(Collectors.toSet());
-
-        // 批量查询用户表，建立 userId → username 映射
-        Map<Long, String> userIdToName = Map.of();
-        if (!userIds.isEmpty()) {
-            List<SysUser> users = sysUserMapper.selectBatchIds(userIds);
-            userIdToName = users.stream()
-                    .collect(Collectors.toMap(SysUser::getId, SysUser::getUsername, (a, b) -> a));
+        // 分别收集历史 userId 与 username，用于批量查询用户表
+        Set<Long> userIds = new HashSet<>();
+        Set<String> usernames = new HashSet<>();
+        for (OperationLog log : logs) {
+            String op = log.getOperator();
+            if (op == null || op.isEmpty() || "anonymous".equalsIgnoreCase(op)) {
+                continue;
+            }
+            if (op.matches("\\d+")) {
+                userIds.add(Long.valueOf(op));
+            } else {
+                usernames.add(op);
+            }
         }
 
-        // 填充 operatorName
+        // 批量查询用户表，建立 userId / username → 用户 映射
+        Map<Long, SysUser> userById = new HashMap<>();
+        if (!userIds.isEmpty()) {
+            for (SysUser user : sysUserMapper.selectBatchIds(userIds)) {
+                userById.put(user.getId(), user);
+            }
+        }
+        Map<String, SysUser> userByName = new HashMap<>();
+        if (!usernames.isEmpty()) {
+            List<SysUser> users = sysUserMapper.selectList(
+                    new LambdaQueryWrapper<SysUser>().in(SysUser::getUsername, usernames));
+            for (SysUser user : users) {
+                userByName.put(user.getUsername(), user);
+            }
+        }
+
+        // 填充 operatorName：优先昵称（中文显示名），其次 username
         for (OperationLog log : logs) {
             String op = log.getOperator();
             if (op == null || op.isEmpty()) {
                 log.setOperatorName("系统");
-            } else if (op.matches("\\d+")) {
-                // 纯数字：是 userId，查表获取 username
-                log.setOperatorName(userIdToName.getOrDefault(Long.valueOf(op), "用户" + op));
+            } else if ("anonymous".equalsIgnoreCase(op)) {
+                log.setOperatorName("匿名");
             } else {
-                // 非数字：已经是 username，直接使用
-                log.setOperatorName(op);
+                boolean isUserId = op.matches("\\d+");
+                SysUser user = isUserId ? userById.get(Long.valueOf(op)) : userByName.get(op);
+                if (user != null) {
+                    log.setOperatorName(StringUtils.hasText(user.getNickname())
+                            ? user.getNickname() : user.getUsername());
+                } else {
+                    log.setOperatorName(isUserId ? "用户" + op : op);
+                }
             }
         }
     }
